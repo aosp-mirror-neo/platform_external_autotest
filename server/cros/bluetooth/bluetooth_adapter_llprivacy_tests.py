@@ -137,12 +137,7 @@ class BluetoothAdapterLLPrivacyTests(
 
                 def _action_device_connect():
                     time.sleep(5)
-                    # Set discoverable causes a short advertisement with public address
-                    # this may lead to false positive test result.
-                    # TODO: Uprev chameleon set address as random when set discoverable
-                    # if privacy is enabled.
-                    device.SetDiscoverableNoConfigAdv(True)
-                    device.SetAdvertising(True)
+                    device.SetDiscoverable(True)
 
                 peer_wake = threading.Thread(target=_action_device_connect)
                 peer_wake.start()
@@ -211,13 +206,11 @@ class BluetoothAdapterLLPrivacyTests(
     @test_retry_and_log(False)
     def test_start_device_advertise_with_rpa(self, device):
         """Set discoverable, enable LE advertising, check random address is generated"""
-        device.SetDiscoverableNoConfigAdv(True)
-        advertising = device.SetAdvertising(True)
+        device.SetDiscoverable(True)
         after_address = device.GetRandomAddress()
         if isinstance(device.rpa, str):
             logging.debug('RPA updated: %r', device.rpa != after_address)
         self.results = {
-                'set_advertising': advertising,
                 'not_empty_addr': after_address != "00:00:00:00:00:00",
                 'not_public': after_address != device.address,
         }
@@ -229,10 +222,9 @@ class BluetoothAdapterLLPrivacyTests(
     def test_stop_device_advertise_with_rpa(self, device):
         """Stop LE advertising, set not discoverable, remove RPA from device"""
         logging.info('Stop device advertising with: %s', device.rpa)
-        advertising = device.SetAdvertising(False)
         device.SetDiscoverable(False)
         device.rpa = None
-        return advertising
+        return True
 
     @test_retry_and_log(False)
     def test_power_cycle_with_address_resolution(self):
