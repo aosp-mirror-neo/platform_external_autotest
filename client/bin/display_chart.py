@@ -25,9 +25,6 @@ sys.path.append('/usr/local/autotest/bin')
 import common
 from autotest_lib.client.bin import utils
 from autotest_lib.client.common_lib.cros import chrome
-from autotest_lib.client.cros import constants
-from autotest_lib.client.cros.multimedia import display_facade as display_facade_lib
-from autotest_lib.client.cros.multimedia import facade_resource
 from autotest_lib.client.cros.power import power_utils
 
 DEFAULT_DISPLAY_LEVEL = 96.0
@@ -152,20 +149,84 @@ def control_display(cr):
     else:
         DISPLAY_ORIENTATION = 0
 
+    ext = cr.autotest_ext
+    if not ext:
+        raise RuntimeError('Autotest extension not found')
+
+    def set_rotation(display_id, rotation):
+        ext.ExecuteJavaScript(
+                """
+                self.__set_rotation_result = null;
+                chrome.system.display.setDisplayProperties(%(id)s,
+                    {rotation: %(rotation)d}, () => {
+                    if (chrome.runtime.lastError) {
+                        console.error('Failed to set display rotation',
+                            chrome.runtime.lastError);
+                        self.__set_rotation_result =
+                            'failure: ' + chrome.runtime.lastError.message;
+                    } else {
+                        self.__set_rotation_result = 'success';
+                    }
+                });
+                """ % {
+                        'id': json.dumps(display_id),
+                        'rotation': rotation,
+                })
+        utils.wait_for_value(
+                lambda: ext.EvaluateJavaScript(
+                        'self.__set_rotation_result') is not None,
+                expected_value=True)
+        result = ext.EvaluateJavaScript('self.__set_rotation_result')
+        if result != 'success':
+            raise RuntimeError('Failed to set display rotation: %r' % result)
+
     logging.info('Set fullscreen.')
-    facade = facade_resource.FacadeResource(cr)
-    display_facade = display_facade_lib.DisplayFacadeLocal(facade)
-    display_facade.set_fullscreen(True)
+    ext.ExecuteJavaScript(
+            """
+            self.__fullscreen_result = null;
+            chrome.windows.update(
+                chrome.windows.WINDOW_ID_CURRENT,
+                {state: 'fullscreen'},
+                () => {
+                    if (chrome.runtime.lastError) {
+                        self.__fullscreen_result =
+                            'failure: ' + chrome.runtime.lastError.message;
+                    } else {
+                        self.__fullscreen_result = 'success';
+                    }
+                });
+            """)
+    utils.wait_for_value(
+            lambda: ext.EvaluateJavaScript(
+                    'self.__fullscreen_result') is not None,
+            expected_value=True)
+    fullscreen_result = ext.EvaluateJavaScript('self.__fullscreen_result')
+    if fullscreen_result != 'success':
+        raise RuntimeError(
+                'Failed to set fullscreen: %r' % fullscreen_result)
 
     logging.info('Fix screen rotation %d.', DISPLAY_ORIENTATION)
-    internal_display_id = display_facade.get_internal_display_id()
-    original_display_orientation = display_facade.get_display_rotation(
-            internal_display_id)
-    display_facade.set_display_rotation(internal_display_id,
-                                        rotation=DISPLAY_ORIENTATION)
+    ext.ExecuteJavaScript(
+            """
+            self.__display_info = null;
+            chrome.system.display.getInfo((info) => {
+                self.__display_info = info;
+            });
+            """)
+    utils.wait_for_value(
+            lambda: ext.EvaluateJavaScript('self.__display_info') is not None,
+            expected_value=True)
+    displays = ext.EvaluateJavaScript('self.__display_info')
+    if not displays:
+        raise RuntimeError('Failed to get display info')
+    internal_display = next((d for d in displays if d['isInternal']), None)
+    if internal_display is None:
+        raise RuntimeError('Cannot find internal display')
+    internal_display_id = internal_display['id']
+    original_display_orientation = internal_display['rotation']
+    set_rotation(internal_display_id, DISPLAY_ORIENTATION)
     yield
-    display_facade.set_display_rotation(internal_display_id,
-                                        rotation=original_display_orientation)
+    set_rotation(internal_display_id, original_display_orientation)
 
 
 def display(chart_path, display_level):
@@ -191,7 +252,6 @@ def display(chart_path, display_level):
     logging.info('Setup SIGINT listener for stop displaying.')
 
     with chrome.Chrome(
-            extension_paths=[constants.DISPLAY_TEST_EXTENSION],
             autotest_ext=True,
             init_network_controller=True) as cr, \
             control_brightness() as set_brightness, \
