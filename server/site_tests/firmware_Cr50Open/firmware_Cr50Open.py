@@ -19,7 +19,7 @@ class firmware_Cr50Open(Cr50Test):
 
     DEEP_SLEEP_DELAY = 20
 
-    def initialize(self, host, cmdline_args, ccd_open_restricted, full_args):
+    def initialize(self, host, cmdline_args, full_args):
         """Initialize the test"""
         if not host.servo:
             raise error.TestNAError('Test requires servo.')
@@ -32,7 +32,9 @@ class firmware_Cr50Open(Cr50Test):
         if not self.faft_config.has_powerbutton:
             raise error.TestNAError('No power button. Unable to test ccd open')
 
-        self.ccd_open_restricted = ccd_open_restricted
+        self.ccd_open_restricted = self.gsc.running_mp_image()
+        logging.info("CCD open should %sbe restricted",
+                     "" if self.ccd_open_restricted else "not ")
         self.fast_ccd_open(enable_testlab=True)
         self.gsc.ccd_reset()
         self.gsc.set_ccd_level('lock')

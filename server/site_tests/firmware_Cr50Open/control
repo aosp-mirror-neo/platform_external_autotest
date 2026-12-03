@@ -1,22 +1,20 @@
-# Copyright 2019 The ChromiumOS Authors
+# Copyright 2018 The ChromiumOS Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
 from autotest_lib.server import utils
 
 AUTHOR = "mruthven"
-NAME = "firmware_Cr50Open.ccd_open_unrestricted"
+NAME = "firmware_Cr50Open"
 METADATA = {
     "contacts": ["chromeos-faft@google.com", "mruthven@chromium.org"],
     "bug_component": "b:792402",  # ChromeOS > Platform > Enablement > Firmware > FAFT
     "criteria": "Verify cr50 open",
 }
-ATTRIBUTES = (
-    "suite:faft_gsc_nightly, suite:faft_cr50_prepvt, suite:faft_ti50_qual"
-)
+ATTRIBUTES = "suite:faft_gsc_nightly, suite:faft_cr50_prepvt, suite:faft_cr50_pvt, suite:faft_ti50_qual"
 TIME = "SHORT"
 TEST_TYPE = "server"
-DEPENDENCIES = "servo_state:WORKING, servo_deployed:True, cr50:prepvt"
+DEPENDENCIES = "servo_state:WORKING, servo_deployed:True"
 
 DOC = """
 Verify the console can be opened by pressing the power button after the device
@@ -26,8 +24,6 @@ in dev mode.
 This test must be run with servo instead of CCD, because we need to be able to
 fake power button presses.
 
-This test is applicable when ccd open is unrestricted.
-TODO(crbug.com/1014572) Drop separate control files for ccd open state.
 """
 
 if "args_dict" not in locals():
@@ -39,18 +35,15 @@ servo_args = hosts.CrosHost.get_servo_arguments(args_dict)
 
 def run(machine):
     host = hosts.create_host(machine, servo_args=servo_args)
+
     iterations = int(args_dict.get("iterations", 1))
-    ccd_open_restricted = args_dict.get("ccd_open_restricted", "false").lower()
-    ccd_open_restricted = ccd_open_restricted != "false"
 
     job.run_test(
         "firmware_Cr50Open",
         host=host,
         cmdline_args=args,
-        ccd_open_restricted=ccd_open_restricted,
         full_args=args_dict,
         iterations=iterations,
-        tag="ccd_open_unrestricted",
     )
 
 

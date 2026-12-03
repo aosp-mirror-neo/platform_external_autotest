@@ -25,7 +25,6 @@ in dev mode.
 This test must be run with servo instead of CCD, because we need to be able to
 fake power button presses.
 
-This test is applicable when ccd open is unrestricted and using cr50 TOT module.
 TODO(crbug.com/1014572) Drop separate control files for ccd open state.
 """
 
@@ -42,14 +41,11 @@ args_dict["tot_test_run"] = "true"
 def run(machine):
     host = hosts.create_host(machine, servo_args=servo_args)
     iterations = int(args_dict.get("iterations", 1))
-    ccd_open_restricted = args_dict.get("ccd_open_restricted", "false").lower()
-    ccd_open_restricted = ccd_open_restricted != "false"
 
     job.run_test(
         "firmware_Cr50Open",
         host=host,
         cmdline_args=args,
-        ccd_open_restricted=ccd_open_restricted,
         full_args=args_dict,
         iterations=iterations,
         tag="faft_cr50_tot",
