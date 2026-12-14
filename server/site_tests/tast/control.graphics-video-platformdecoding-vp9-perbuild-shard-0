@@ -3,7 +3,7 @@
 # found in the LICENSE file.
 
 AUTHOR = 'The ChromiumOS Authors'
-NAME = 'tast.graphics-video-platformdecoding-vp9-perbuild'
+NAME = 'tast.graphics-video-platformdecoding-vp9-perbuild-shard-0'
 METADATA = {
     'contacts': ['tauto-core@google.com'],
     'bug_component': 'b:1034523', # ChromeOS > Test > Harness > Tauto
@@ -35,6 +35,8 @@ def run(machine):
     job.run_test('tast',
                  host=host,
                  test_exprs=['("group:graphics" && graphics_perbuild && graphics_video && graphics_video_platformdecoding && graphics_video_vp9)'],
+                 totalshards=3,
+                 shardindex=0,
                  ignore_test_failures=True, max_run_sec=10500,
                  command_args=args)
 
