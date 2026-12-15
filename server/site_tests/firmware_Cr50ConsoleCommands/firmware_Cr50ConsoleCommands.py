@@ -37,8 +37,7 @@ class firmware_Cr50ConsoleCommands(Cr50Test):
         'help' : ['Known commands:(.*)HELP LIST.*>', COMPARE_WORDS, SORTED],
     }
     SUPPORTED_COMMANDS = {
-            # TODO(b/470981109): reenable pinmux command on cr50
-            'cr50': ['help'],
+            'cr50': ['pinmux', 'help'],
             'ti50-dt': ['help'],
             'ti50-nt': ['help']
     }
