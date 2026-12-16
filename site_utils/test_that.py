@@ -383,7 +383,9 @@ def _main_for_local_run(argv, arguments):
                 is_cft=arguments.CFT,
                 host_attributes=json.loads(arguments.host_attributes),
                 host_labels=arguments.host_labels,
-                label=arguments.label)
+                label=arguments.label,
+                max_consecutive_unreachable=(
+                        arguments.max_consecutive_unreachable))
 
 
 def _main_for_lab_run(argv, arguments):

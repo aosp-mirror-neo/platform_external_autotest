@@ -10,6 +10,7 @@ from __future__ import print_function
 import errno
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import logging
 # Turn the logging level to INFO before importing other autotest
@@ -51,6 +53,15 @@ TEST_KEY_PATH = remote_access.TEST_PRIVATE_KEY
 
 _LATEST_RESULTS_DIRECTORY = '/tmp/test_that_latest'
 _HOST_INFO_SUBDIR = 'host_info_store'
+
+# Skip the remaining jobs after the DUT fails this many ssh checks in a row.
+# 0 disables the check.
+DEFAULT_MAX_CONSECUTIVE_UNREACHABLE = 3
+# How long to keep retrying ssh before calling the DUT unreachable. Long enough
+# for a DUT that is rebooting to come back.
+_DUT_PROBE_TIMEOUT_S = 180
+_DUT_PROBE_INTERVAL_S = 10
+_DUT_PROBE_CONNECT_TIMEOUT_S = 10
 
 
 class TestThatRunError(Exception):
@@ -112,6 +123,14 @@ def add_common_args(parser):
                              'verbosity.')
     parser.add_argument('--iterations', action='store', type=int, default=1,
                         help='Number of times to run the tests specified.')
+    parser.add_argument('--max_consecutive_unreachable',
+                        action='store',
+                        type=int,
+                        default=DEFAULT_MAX_CONSECUTIVE_UNREACHABLE,
+                        help='After a test, if the DUT fails this many ssh '
+                        'checks in a row (up to 3 minutes each), skip the '
+                        'remaining tests and exit non-zero. 0 disables the '
+                        'check. Default: %(default)s.')
     parser.add_argument('--ssh_verbosity', action='store', type=int,
                         choices=[0, 1, 2, 3], default=0,
                         help='Verbosity level for ssh, between 0 and 3 '
@@ -346,6 +365,52 @@ def run_job(job,
         return code, results_directory
 
 
+def _is_dut_reachable(remote,
+                      ssh_options=None,
+                      timeout=_DUT_PROBE_TIMEOUT_S,
+                      interval=_DUT_PROBE_INTERVAL_S):
+    """Check whether the DUT accepts ssh connections.
+
+    Keeps retrying until |timeout| so that a DUT that is rebooting is not
+    reported as unreachable.
+
+    @param remote: DUT address as given to test_that, e.g. 'host' or
+                   'host:22'.
+    @param ssh_options: Extra ssh options given to test_that, if any.
+    @param timeout: Seconds to keep retrying before giving up.
+    @param interval: Seconds to wait between attempts.
+
+    @returns: True if 'ssh <remote> true' succeeded within |timeout|.
+    """
+    hostname, user, _, port = utils.parse_machine(remote)
+    command = [
+            '/usr/bin/ssh', '-a', '-x', '-o', 'StrictHostKeyChecking=no', '-o',
+            'UserKnownHostsFile=/dev/null', '-o', 'BatchMode=yes', '-o',
+            'ConnectTimeout=%d' % _DUT_PROBE_CONNECT_TIMEOUT_S, '-o',
+            'ConnectionAttempts=1', '-l', user
+    ]
+    if port:
+        command += ['-p', str(port)]
+    if ssh_options:
+        command += shlex.split(ssh_options)
+    command += [hostname, 'true']
+
+    deadline = time.time() + timeout
+    while True:
+        try:
+            if subprocess.call(command,
+                               stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,
+                               timeout=2 * _DUT_PROBE_CONNECT_TIMEOUT_S) == 0:
+                return True
+        except subprocess.TimeoutExpired:
+            pass
+        if time.time() + interval >= deadline:
+            return False
+        time.sleep(interval)
+
+
 def setup_local_afe():
     """
     Setup a local afe database and return a direct_afe object to access it.
@@ -513,30 +578,32 @@ def get_possible_tests(test, autotest_path):
                      'following tests?\n  %s' % '\n  '.join(possible_tests))
 
 
-def perform_local_run(autotest_path,
-                      tests,
-                      remote,
-                      fast_mode,
-                      build=NO_BUILD,
-                      board=NO_BOARD,
-                      model=NO_MODEL,
-                      args=None,
-                      pretend=False,
-                      ignore_deps=True,
-                      results_directory=None,
-                      ssh_verbosity=0,
-                      ssh_options=None,
-                      autoserv_verbose=False,
-                      iterations=1,
-                      host_attributes={},
-                      job_retry=True,
-                      companion_hosts=None,
-                      minus=[],
-                      dut_servers=None,
-                      libs_server=None,
-                      is_cft=False,
-                      host_labels=None,
-                      label=None):
+def perform_local_run(
+        autotest_path,
+        tests,
+        remote,
+        fast_mode,
+        build=NO_BUILD,
+        board=NO_BOARD,
+        model=NO_MODEL,
+        args=None,
+        pretend=False,
+        ignore_deps=True,
+        results_directory=None,
+        ssh_verbosity=0,
+        ssh_options=None,
+        autoserv_verbose=False,
+        iterations=1,
+        host_attributes={},
+        job_retry=True,
+        companion_hosts=None,
+        minus=[],
+        dut_servers=None,
+        libs_server=None,
+        is_cft=False,
+        host_labels=None,
+        label=None,
+        max_consecutive_unreachable=DEFAULT_MAX_CONSECUTIVE_UNREACHABLE):
     """Perform local run of tests.
 
     This method enforces satisfaction of test dependencies for tests that are
@@ -570,9 +637,13 @@ def perform_local_run(autotest_path,
     @param libs_server: test libs server for the test.
     @param label: Optional label to use for the jobname. Will be appended to
         the keyval file via server_job.
+    @param max_consecutive_unreachable: After a job, if the DUT fails this many
+        ssh checks in a row, skip the remaining jobs. 0 disables the check.
 
     @returns: A list of return codes each job that has run. Or [1] if
-              provision failed prior to running any jobs.
+              provision failed prior to running any jobs. If the remaining
+              jobs were skipped because the DUT was unreachable, a trailing 1
+              is appended so that the run is reported as failed.
     """
     args = _set_default_servo_args(args, host_attributes)
 
@@ -642,7 +713,7 @@ def perform_local_run(autotest_path,
     _set_pyversion(job_queue)
     codes = []
     job_id_digits = 0
-    for job in job_queue:
+    for index, job in enumerate(job_queue):
         logging.info('%s jobs in job queue', len(job_queue))
         # could also math.log10... but for a single conversion, not worth.
         job_id_digits = len(str(job.id))
@@ -666,6 +737,31 @@ def perform_local_run(autotest_path,
                                 ch_info=ch_info)
         codes.append(code)
         logging.debug("Code: %s, Results in %s", code, abs_dir)
+
+        # Check the DUT after every job except the last. autoserv often exits 0
+        # even when the DUT stopped answering ssh, so its return code is not a
+        # reliable signal. While the DUT is down, keep checking instead of
+        # starting more jobs: each job would only wait on ssh timeouts and
+        # record a failure caused by the dead DUT.
+        if (pretend or max_consecutive_unreachable <= 0
+                    or index == len(job_queue) - 1):
+            continue
+        failed_checks = 0
+        while (failed_checks < max_consecutive_unreachable
+               and not _is_dut_reachable(remote, ssh_options)):
+            failed_checks += 1
+            logging.warning('DUT %s is unreachable after job %s (%d/%d).',
+                            remote, job.name, failed_checks,
+                            max_consecutive_unreachable)
+        if failed_checks >= max_consecutive_unreachable:
+            skipped = [j.ctrlname for j in job_queue[index + 1:]]
+            logging.error(
+                    'DUT %s was unreachable for %d checks in a row. '
+                    'Skipping the remaining %d jobs: %s', remote,
+                    failed_checks, len(skipped), skipped)
+            # Report the run as failed so the skipped tests get a reason.
+            codes.append(1)
+            break
 
     return codes
 
@@ -801,32 +897,34 @@ def generate_report(directory,
     return status_code
 
 
-def perform_run_from_autotest_root(autotest_path,
-                                   argv,
-                                   tests,
-                                   remote,
-                                   build=NO_BUILD,
-                                   board=NO_BOARD,
-                                   model=NO_MODEL,
-                                   args=None,
-                                   pretend=False,
-                                   ignore_deps=True,
-                                   results_directory=None,
-                                   ssh_verbosity=0,
-                                   ssh_options=None,
-                                   iterations=1,
-                                   fast_mode=False,
-                                   debug=False,
-                                   allow_chrome_crashes=False,
-                                   host_attributes={},
-                                   job_retry=True,
-                                   companion_hosts=None,
-                                   minus=[],
-                                   dut_servers=None,
-                                   libs_server=None,
-                                   is_cft=False,
-                                   host_labels=None,
-                                   label=None):
+def perform_run_from_autotest_root(
+        autotest_path,
+        argv,
+        tests,
+        remote,
+        build=NO_BUILD,
+        board=NO_BOARD,
+        model=NO_MODEL,
+        args=None,
+        pretend=False,
+        ignore_deps=True,
+        results_directory=None,
+        ssh_verbosity=0,
+        ssh_options=None,
+        iterations=1,
+        fast_mode=False,
+        debug=False,
+        allow_chrome_crashes=False,
+        host_attributes={},
+        job_retry=True,
+        companion_hosts=None,
+        minus=[],
+        dut_servers=None,
+        libs_server=None,
+        is_cft=False,
+        host_labels=None,
+        label=None,
+        max_consecutive_unreachable=DEFAULT_MAX_CONSECUTIVE_UNREACHABLE):
     """
     Perform a test_that run, from the |autotest_path|.
 
@@ -865,6 +963,9 @@ def perform_run_from_autotest_root(autotest_path,
     @param label: Optional label to use for the jobname. Will be appended to
         the keyval file via server_job.
     @param libs_server: test libs server for the test.
+    @param max_consecutive_unreachable: After a job, if the DUT fails this many
+        ssh checks in a row, skip the remaining jobs and return non-zero. 0
+        disables the check.
     @return: A return code that test_that should exit with.
     """
     if results_directory is None or not os.path.exists(results_directory):
@@ -884,30 +985,32 @@ def perform_run_from_autotest_root(autotest_path,
     signal.signal(signal.SIGINT, sigint_handler)
     signal.signal(signal.SIGTERM, sigint_handler)
 
-    codes = perform_local_run(autotest_path,
-                              tests,
-                              remote,
-                              fast_mode,
-                              build,
-                              board,
-                              model,
-                              args=args,
-                              pretend=pretend,
-                              ignore_deps=ignore_deps,
-                              results_directory=results_directory,
-                              ssh_verbosity=ssh_verbosity,
-                              ssh_options=ssh_options,
-                              autoserv_verbose=debug,
-                              iterations=iterations,
-                              host_attributes=host_attributes,
-                              job_retry=job_retry,
-                              companion_hosts=companion_hosts,
-                              minus=minus,
-                              dut_servers=dut_servers,
-                              libs_server=libs_server,
-                              is_cft=is_cft,
-                              host_labels=host_labels,
-                              label=label)
+    codes = perform_local_run(
+            autotest_path,
+            tests,
+            remote,
+            fast_mode,
+            build,
+            board,
+            model,
+            args=args,
+            pretend=pretend,
+            ignore_deps=ignore_deps,
+            results_directory=results_directory,
+            ssh_verbosity=ssh_verbosity,
+            ssh_options=ssh_options,
+            autoserv_verbose=debug,
+            iterations=iterations,
+            host_attributes=host_attributes,
+            job_retry=job_retry,
+            companion_hosts=companion_hosts,
+            minus=minus,
+            dut_servers=dut_servers,
+            libs_server=libs_server,
+            is_cft=is_cft,
+            host_labels=host_labels,
+            label=label,
+            max_consecutive_unreachable=max_consecutive_unreachable)
     if pretend:
         logging.info('Finished pretend run. Exiting.')
         return 0

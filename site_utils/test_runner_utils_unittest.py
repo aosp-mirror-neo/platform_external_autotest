@@ -239,6 +239,12 @@ class TestRunnerUnittests(unittest.TestCase):
         run_job_mock = patcher3.start()
         self.addCleanup(patcher3.stop)
 
+        reachable_patcher = patch.object(test_runner_utils,
+                                         '_is_dut_reachable',
+                                         return_value=True)
+        reachable_patcher.start()
+        self.addCleanup(reachable_patcher.stop)
+
         for control_file in self.suite_control_files:
             run_job_mock.return_value = (0, '/fake/dir')
         test_runner_utils.perform_local_run(self.autotest_path,
@@ -322,6 +328,12 @@ class TestRunnerUnittests(unittest.TestCase):
         patcher3 = patch.object(test_runner_utils, 'run_job')
         run_job_mock = patcher3.start()
         self.addCleanup(patcher3.stop)
+
+        reachable_patcher = patch.object(test_runner_utils,
+                                         '_is_dut_reachable',
+                                         return_value=True)
+        reachable_patcher.start()
+        self.addCleanup(reachable_patcher.stop)
 
         minus_tests = [FakeTests(self.suite_control_files[0])]
         all_tests = [
@@ -457,6 +469,181 @@ class TestRunnerUnittests(unittest.TestCase):
 
         finally:
             shutil.rmtree(dirpath)
+
+    def _run_with_codes(self, codes, reachable=None, **kwargs):
+        """Run perform_local_run where job i returns codes[i].
+
+        @param codes: autoserv return code of each job, in order.
+        @param reachable: side_effect list for _is_dut_reachable, or None to
+                          always report the DUT as reachable.
+        @param kwargs: extra arguments for perform_local_run.
+
+        @returns: tuple (returned codes, run_job mock, _is_dut_reachable mock).
+        """
+        patcher = patch.object(test_runner_utils, 'get_all_control_files')
+        get_all_control_files_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+        get_all_control_files_mock.return_value = [
+                FakeTests('test%d' % i) for i in range(len(codes))
+        ]
+
+        patcher2 = patch.object(test_runner_utils, 'run_job')
+        run_job_mock = patcher2.start()
+        self.addCleanup(patcher2.stop)
+        run_job_mock.side_effect = [(code, 'fakedir') for code in codes]
+
+        patcher3 = patch.object(test_runner_utils, '_is_dut_reachable')
+        reachable_mock = patcher3.start()
+        self.addCleanup(patcher3.stop)
+        if reachable is None:
+            reachable_mock.return_value = True
+        else:
+            reachable_mock.side_effect = reachable
+
+        res = test_runner_utils.perform_local_run(
+                self.autotest_path, ['suite:' + self.suite_name],
+                self.remote,
+                self.fast_mode,
+                ssh_options=self.ssh_options,
+                results_directory=self.results_dir,
+                ignore_deps=True,
+                minus=[],
+                **kwargs)
+        return res, run_job_mock, reachable_mock
+
+    def test_unreachable_healthy_dut_runs_everything(self):
+        """A reachable DUT is probed between jobs and nothing is skipped."""
+        res, run_job_mock, reachable_mock = self._run_with_codes([0, 1, 0, 1])
+        self.assertEqual(res, [0, 1, 0, 1])
+        self.assertEqual(run_job_mock.call_count, 4)
+        # No probe after the last job.
+        self.assertEqual(reachable_mock.call_count, 3)
+        reachable_mock.assert_called_with(self.remote, self.ssh_options)
+
+    def test_unreachable_not_checked_after_last_job(self):
+        """A DUT that dies in the last job does not delay the exit."""
+        res, run_job_mock, reachable_mock = self._run_with_codes(
+                [0, 1], reachable=[True])
+        self.assertEqual(res, [0, 1])
+        self.assertEqual(run_job_mock.call_count, 2)
+        self.assertEqual(reachable_mock.call_count, 1)
+
+    def test_unreachable_stops_after_three_checks(self):
+        """Three failed checks skip the rest without starting more jobs."""
+        res, run_job_mock, reachable_mock = self._run_with_codes(
+                [0, 1, 1, 1, 1, 1], reachable=[True, False, False, False])
+        # Job 2 left the DUT dead; jobs 3-6 never start. The trailing 1 marks
+        # the run as failed.
+        self.assertEqual(res, [0, 1, 1])
+        self.assertEqual(run_job_mock.call_count, 2)
+        self.assertEqual(reachable_mock.call_count, 4)
+
+    def test_unreachable_stops_even_if_autoserv_exits_zero(self):
+        """autoserv can exit 0 with a dead DUT; the probe still catches it."""
+        res, run_job_mock, _ = self._run_with_codes(
+                [0] * 6, reachable=[True, False, False, False])
+        self.assertEqual(res, [0, 0, 1])
+        self.assertEqual(run_job_mock.call_count, 2)
+
+    def test_unreachable_dut_recovers_between_checks(self):
+        """A DUT that answers before the limit lets the run continue."""
+        res, run_job_mock, reachable_mock = self._run_with_codes(
+                [1] * 4, reachable=[False, False, True, True, True])
+        self.assertEqual(res, [1] * 4)
+        self.assertEqual(run_job_mock.call_count, 4)
+        # Three checks after job 1 (two failed), then one after jobs 2 and 3.
+        self.assertEqual(reachable_mock.call_count, 5)
+
+    def test_unreachable_custom_threshold(self):
+        """max_consecutive_unreachable=1 stops after one failed check."""
+        res, run_job_mock, _ = self._run_with_codes(
+                [0, 1, 1, 1],
+                reachable=[True, False],
+                max_consecutive_unreachable=1)
+        self.assertEqual(res, [0, 1, 1])
+        self.assertEqual(run_job_mock.call_count, 2)
+
+    @patch.object(test_runner_utils.signal, 'signal')
+    @patch.object(test_runner_utils.os, 'symlink')
+    @patch.object(test_runner_utils.os, 'unlink')
+    @patch.object(test_runner_utils, 'generate_report', return_value=0)
+    @patch.object(test_runner_utils.logging_manager, 'configure_logging')
+    @patch.object(test_runner_utils, 'perform_local_run')
+    def test_skipped_jobs_make_cft_run_fail(self, local_run_mock, *_):
+        """Skipping jobs returns non-zero even when the report says pass."""
+        results_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, results_dir)
+        local_run_mock.return_value = [0, 0, 1]
+        self.assertEqual(
+                test_runner_utils.perform_run_from_autotest_root(
+                        self.autotest_path, [], ['suite:' + self.suite_name],
+                        self.remote,
+                        results_directory=results_dir,
+                        is_cft=True), 1)
+        local_run_mock.return_value = [0, 0, 0]
+        self.assertEqual(
+                test_runner_utils.perform_run_from_autotest_root(
+                        self.autotest_path, [], ['suite:' + self.suite_name],
+                        self.remote,
+                        results_directory=results_dir,
+                        is_cft=True), 0)
+
+    def test_unreachable_disabled(self):
+        """max_consecutive_unreachable=0 keeps the old behavior."""
+        res, run_job_mock, reachable_mock = self._run_with_codes(
+                [1] * 5, max_consecutive_unreachable=0)
+        self.assertEqual(res, [1] * 5)
+        self.assertEqual(run_job_mock.call_count, 5)
+        reachable_mock.assert_not_called()
+
+    def test_unreachable_not_checked_in_pretend_mode(self):
+        """--pretend does not touch the DUT."""
+        res, run_job_mock, reachable_mock = self._run_with_codes([0] * 3,
+                                                                 pretend=True)
+        self.assertEqual(res, [0] * 3)
+        self.assertEqual(run_job_mock.call_count, 3)
+        reachable_mock.assert_not_called()
+
+    @patch.object(test_runner_utils.time, 'sleep')
+    @patch.object(test_runner_utils.subprocess, 'call')
+    def test_is_dut_reachable_retries_until_up(self, call_mock, sleep_mock):
+        """The probe retries and builds the ssh command from host:port."""
+        call_mock.side_effect = [255, 0]
+        self.assertTrue(
+                test_runner_utils._is_dut_reachable('dut-host:2222',
+                                                    '-i /tmp/key',
+                                                    timeout=60,
+                                                    interval=1))
+        self.assertEqual(call_mock.call_count, 2)
+        self.assertEqual(sleep_mock.call_count, 1)
+        command = call_mock.call_args[0][0]
+        self.assertEqual(command[0], '/usr/bin/ssh')
+        self.assertEqual(command[-2:], ['dut-host', 'true'])
+        self.assertIn('-p', command)
+        self.assertEqual(command[command.index('-p') + 1], '2222')
+        self.assertEqual(command[command.index('-l') + 1], 'root')
+        self.assertIn('-i', command)
+        self.assertIn('BatchMode=yes', command)
+
+    @patch.object(test_runner_utils.time, 'sleep')
+    @patch.object(test_runner_utils.time, 'time')
+    @patch.object(test_runner_utils.subprocess, 'call')
+    def test_is_dut_reachable_gives_up(self, call_mock, time_mock, sleep_mock):
+        """The probe returns False once the timeout has passed."""
+        call_mock.side_effect = [
+                255,
+                test_runner_utils.subprocess.TimeoutExpired('ssh', 20),
+                255,
+        ]
+        # Start at 0; deadline is 25. Checks happen at 0, 10 and 20.
+        time_mock.side_effect = [0, 0, 10, 20]
+        self.assertFalse(
+                test_runner_utils._is_dut_reachable('dut-host',
+                                                    timeout=25,
+                                                    interval=10))
+        self.assertEqual(call_mock.call_count, 3)
+        self.assertEqual(sleep_mock.call_count, 2)
+        self.assertNotIn('-p', call_mock.call_args[0][0])
 
 
 if __name__ == '__main__':
