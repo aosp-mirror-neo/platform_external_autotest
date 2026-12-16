@@ -28,14 +28,14 @@ METADATA = {
     'bug_component': 'b:167317',
     'criteria': 'Pass the HFP SWB test',
     'hw_agnostic': False,
-    'variant_category': '{"name": "BT_Chipset_Kernel"}',
+    'variant_category': '{"name": "BT_Chipset_Kernel_SWB"}',
     'life_cycle_stage': 'owner_monitored',
     'requirements': ['bt-audPath-0001-v01', 'bt-audPath-0003-v01',
                      'bt-phy-0002-v01']
 }
 
 
-ATTRIBUTES = 'suite:bluetooth_audio_swb'
+ATTRIBUTES = 'suite:bluetooth_audio_swb, suite:bluetooth_floss'
 TEST_TYPE = 'server'
 DEPENDENCIES = 'bluetooth_state:NORMAL, working_bluetooth_btpeer:1'
 
