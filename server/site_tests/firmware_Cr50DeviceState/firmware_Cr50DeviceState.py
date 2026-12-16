@@ -184,8 +184,17 @@ class firmware_Cr50DeviceState(Cr50Test):
         self.EXPECTED_IRQ_COUNT_RANGE[self.KEY_TIME] = [0, sleep_time]
 
         minor_ver = int(self.gsc.get_version().split('.')[-1])
-        self.sb_supported = minor_ver > 320 and minor_ver != 350
-        self.sb_noop = minor_ver >= 370 and minor_ver < 380
+
+        if self.gsc.IS_CR50:
+            # Cr50 set sb support was added in 0.{5,6}.322. It was briefly
+            # disabled in .350
+            self.sb_supported = minor_ver > 320 and minor_ver != 350
+        elif self.gsc.IS_TI50_DT:
+            # Ti50 DT set sb support was added in 0.{23,24}.330. It was briefly
+            # disabled in .340
+            self.sb_supported = minor_ver >= 330 and minor_ver != 340
+        elif self.gsc.IS_TI50_NT:
+            self.sb_supported = False
 
     def get_tpm_init_time(self):
         """If the AP is on, return the time it took the tpm to initialize."""
@@ -625,23 +634,15 @@ class firmware_Cr50DeviceState(Cr50Test):
         result = cr50_utils.GSCTool(self.host, ['-a', '--strongbox', 'enable'],
                                     ignore_status=True)
         logging.info("Strongbox enable: %r", result)
-        if self.gsc.IS_CR50:
-            if not result:
-                raise error.TestFail('Failed to run strongbox command')
-            if self.sb_noop:
-                if result.exit_status != 0:
-                    raise error.TestFail('Unexpected SB noop result: %r' %
-                                         result)
-            elif self.sb_supported:
-                if result.exit_status != 3:
-                    raise error.TestFail('Unexpected SB enable result: %r' %
-                                         result)
-            elif result.exit_status != 0 or self.SKIP_STRONGBOX_MESSAGE not in result.stdout:
-                raise error.TestFail('Failed to skip SB command: %r' % result)
-        elif not result or result.exit_status != 1:
-            raise error.TestFail(
-                    'Unexpected result: SB command did not exit with status 1: %r',
-                    result)
+        if not result:
+            raise error.TestFail('Failed to run strongbox command')
+        if self.sb_supported:
+            if result.exit_status != 3:
+                raise error.TestFail('Unexpected SB enable result: %r' %
+                                     result)
+        elif result.exit_status != 0:
+            raise error.TestFail('Unexpected SB enable result on unsupported '
+                                 'device: %r' % result)
 
     def print_fwmp(self, desc, initialized=True, check_pcr=True):
         """Print FWMP and PCR0 state for debugging."""

@@ -22,6 +22,8 @@ class ChromeTi50NT(chrome_ti50.ChromeTi50):
     This class is to abstract these interfaces.
     """
 
+    IS_TI50_DT = False
+    IS_TI50_NT = True
     RESET_FLAGS = {
             'RESET_FLAG_POWER_ON': 1 << 0,  # POR
             'RESET_FLAG_HIBERNATE': 1 << 1,  # LOW_POWER_EXIT

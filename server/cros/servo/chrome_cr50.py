@@ -44,6 +44,8 @@ class ChromeCr50(chrome_ec.ChromeConsole):
     """
     IS_CR50 = True
     IS_TI50 = False
+    IS_TI50_DT = False
+    IS_TI50_NT = False
     PROD_RW_KEYIDS = ['0x87b73b67', '0xde88588d']
     PROD_RO_KEYIDS = ['0xaa66150f']
     OPEN = 'open'

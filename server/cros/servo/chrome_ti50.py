@@ -22,6 +22,8 @@ class ChromeTi50(chrome_cr50.ChromeCr50):
     """
     IS_CR50 = False
     IS_TI50 = True
+    IS_TI50_DT = True
+    IS_TI50_NT = False
     PROD_RW_KEYIDS = ['0xfba25ca9']
     PROD_RO_KEYIDS = ['0xc7d40497']
     START_STR = ['ti50_common']
