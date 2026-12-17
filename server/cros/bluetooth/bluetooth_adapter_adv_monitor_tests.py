@@ -1809,7 +1809,9 @@ class BluetoothAdapterAdvMonitorTests(
         # Start foreground scanning.
         self.test_start_discovery()
 
-        # Disconnect LE mouse.
+        # Disconnect LE mouse. Stop its advertising first, like a real mouse
+        # going idle, so the DUT doesn't reconnect during the disconnect.
+        self.test_stop_peer_device_adv(self.peer_mouse)
         self.test_disconnection_by_device(self.peer_mouse)
 
         # Remove the monitor.
@@ -1818,8 +1820,10 @@ class BluetoothAdapterAdvMonitorTests(
         # Activate should get invoked.
         self.test_add_monitor(monitor1, expected_activate=True)
 
-        # Connect LE mouse.
-        self.test_connection_by_device(self.peer_mouse)
+        # Connect LE mouse. An LE peripheral reconnects by advertising and
+        # letting the bonded DUT connect to it.
+        self.test_start_peer_device_adv(self.peer_mouse)
+        self.test_device_is_connected(self.peer_mouse.address)
 
         # DeviceFound should get triggered for keyboard.
         self.test_reset_event_count(monitor1)
@@ -1830,7 +1834,9 @@ class BluetoothAdapterAdvMonitorTests(
         # Stop foreground scanning.
         self.test_stop_discovery()
 
-        # Disconnect LE mouse.
+        # Disconnect LE mouse. Stop its advertising first, like a real mouse
+        # going idle, so the DUT doesn't reconnect during the disconnect.
+        self.test_stop_peer_device_adv(self.peer_mouse)
         self.test_disconnection_by_device(self.peer_mouse)
 
         # DeviceFound should get triggered for keyboard.
@@ -1842,8 +1848,10 @@ class BluetoothAdapterAdvMonitorTests(
         # Remove the monitor.
         self.test_remove_monitor(monitor1)
 
-        # Connect LE mouse.
-        self.test_connection_by_device(self.peer_mouse)
+        # Connect LE mouse. An LE peripheral reconnects by advertising and
+        # letting the bonded DUT connect to it.
+        self.test_start_peer_device_adv(self.peer_mouse)
+        self.test_device_is_connected(self.peer_mouse.address)
 
         # Unregister the app, should not fail.
         self.test_unregister_app(app1)
