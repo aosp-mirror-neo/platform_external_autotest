@@ -206,6 +206,17 @@ class RemoteFacadeProxy(object):
                     six.moves.xmlrpc_client.ProtocolError,
                     six.moves.http_client.BadStatusLine,
                     WebSocketConnectionClosedException):
+                # If retry is explicitly disabled for this RPC, re-raise the
+                # exception without reconnecting. Such RPCs (e.g. do_suspend)
+                # are expected to lose the connection and may be called from a
+                # forked process; reconnecting there restarts the RPC server
+                # and tunnel under the parent process and can hang forever
+                # while the DUT is suspended. The next RPC without no_retry
+                # reconnects instead.
+                if no_retry:
+                    logging.warning('Not retrying RPC %s.', rpc)
+                    raise
+
                 # Reconnect the RPC server in case connection lost, e.g. reboot.
                 self.connect()
                 if not self._no_chrome:
@@ -215,14 +226,8 @@ class RemoteFacadeProxy(object):
                             disable_arc=self._disable_arc,
                             only_audio_ext=self._only_audio_ext)
 
-                # Try again unless we explicitly disable retry for this rpc.
-                # If we're not retrying, re-raise the exception
-                if no_retry:
-                    logging.warning('Not retrying RPC %s.', rpc)
-                    raise
-                else:
-                    logging.warning('Retrying RPC %s.', rpc)
-                    return call_rpc_with_log()
+                logging.warning('Retrying RPC %s.', rpc)
+                return call_rpc_with_log()
         except:
             # Process the log if any. It is helpful for debug.
             process_log()
