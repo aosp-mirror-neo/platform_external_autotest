@@ -6337,11 +6337,39 @@ class BluetoothAdapterTests(test.test):
         try:
             self.host.test_wait_for_sleep(sleep_timeout)
         except Exception as e:
-            suspend.join()
+            self._join_suspend_process(suspend)
             self.results = {'exception': str(e)}
             return False
 
         return True
+
+
+    def _join_suspend_process(self, suspend):
+        """ Join the suspend sub-process with a bounded timeout.
+
+        If the sub-process is still alive after the timeout (e.g. it is stuck
+        in an RPC or in reconnecting the RPC server), kill it so that the test
+        fails instead of hanging until the job timeout.
+
+        SIGKILL is used instead of SIGTERM because the forked sub-process
+        inherits the SIGTERM handler of autoserv, which kills the whole
+        process group.
+
+        @param suspend: Sub-process that does the actual suspend call.
+        """
+        # The suspend RPC uses a 180 seconds XMLRPC request timeout. Give it
+        # some extra slack to return after the DUT resumes or fails to sleep.
+        join_timeout_secs = 240
+        # Time to wait for the killed sub-process to be reaped.
+        kill_join_timeout_secs = 10
+
+        suspend.join(timeout=join_timeout_secs)
+        if suspend.is_alive():
+            logging.error(
+                    'Suspend sub-process (pid %s) did not exit in %d seconds; '
+                    'killing it.', suspend.pid, join_timeout_secs)
+            suspend.kill()
+            suspend.join(timeout=kill_join_timeout_secs)
 
 
     @test_retry_and_log(False)
@@ -6521,7 +6549,7 @@ class BluetoothAdapterTests(test.test):
             if 'client rebooted' in str(e):
                 raise
         finally:
-            suspend.join()
+            self._join_suspend_process(suspend)
 
         # Log wake performance
         if collect_resume_time:

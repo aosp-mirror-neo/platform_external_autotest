@@ -1848,9 +1848,11 @@ class BluetoothDevice(object):
         @param suspend_delay_timeout_secs: the suspend delay timeout in seconds
         @param wakeup_timeout_secs: the wakeup_timeout in seconds
         """
+        # Do not retry this RPC if it fails or times out
         return self._proxy.suspend_delay(suspend_delay_secs,
                                          suspend_delay_timeout_secs,
-                                         wakeup_timeout_secs)
+                                         wakeup_timeout_secs,
+                                         __no_retry=True)
 
     @proxy_thread_safe
     def get_wlan_vid_pid(self):
