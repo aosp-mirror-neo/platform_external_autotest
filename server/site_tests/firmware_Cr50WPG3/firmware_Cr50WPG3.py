@@ -207,6 +207,10 @@ class firmware_Cr50WPG3(Cr50Test):
 
         # Enable HW WP.
         self.set_gsc_hw_wp('enable atboot')
+        if self.check_cr50_capability(['wpsw_cur_requires_reboot'],
+                                      suppress_warning=True):
+            logging.info('Rebooting DUT before checking wpsw_cur')
+            self.host.reboot()
         self.check_state_from_consoles()
         if not self.checkers.crossystem_checker({'wpsw_cur': '1'}):
             raise error.TestError("HW WP isn't enabled in S0")
