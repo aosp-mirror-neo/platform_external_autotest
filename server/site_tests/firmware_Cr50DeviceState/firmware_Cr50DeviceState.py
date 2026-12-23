@@ -96,6 +96,7 @@ class firmware_Cr50DeviceState(Cr50Test):
 
     TMP_POWER_MANAGER_PATH = '/tmp/power_manager'
     POWER_MANAGER_PATH = '/var/lib/power_manager'
+    MEM_DISABLE_DS_PATH = '/etc/init/cr50-disable-sleep.conf'
     MEM_SLEEP_PATH = '/sys/power/mem_sleep'
     MEM_SLEEP_S0IX = 'echo %s > %s ; sleep 1' % ('s2idle', MEM_SLEEP_PATH)
     MEM_SLEEP_S3 = 'echo %s > %s ; sleep 1' % ('deep', MEM_SLEEP_PATH)
@@ -220,9 +221,10 @@ class firmware_Cr50DeviceState(Cr50Test):
 
     def set_suspend_to_idle(self, value):
         """Set suspend_to_idle by writing to power_manager settings"""
-        # Suspend to idle expects 0/1 so %d is used
+        # Suspend to idle expects 0/1 so %d is used. Restart powerd so it picks
+        # up the updated state (powerd caches suspend_to_idle at startup).
         self.faft_client.system.run_shell_command(
-                'echo %d > %s/suspend_to_idle' %
+                'echo %d > %s/suspend_to_idle && restart powerd' %
                 (value, self.TMP_POWER_MANAGER_PATH), True)
 
     def log_sleep_debug_information(self):
@@ -543,9 +545,14 @@ class firmware_Cr50DeviceState(Cr50Test):
     def enter_suspend(self, state):
         """Enter S0ix or S3"""
         # Different devices require different methods to enter S0ix or S3. The
-        # ones that deep_sleep_in_s0i3 must use power_manager, but other devices
-        # need to bypass power_manager. b/233898484
-        if self.deep_sleep_in_s0i3:
+        # ones that deep_sleep_in_s0i3 or disable Cr50 deep sleep on suspend
+        # must use power_manager, so SuspendImminent triggers
+        # cr50-disable-sleep. Other devices need to bypass power_manager.
+        # b/233898484, b/600004351
+        if self.deep_sleep_in_s0i3 or (state == 'S0ix'
+                                       and self.host.path_exists(
+                                               self.MEM_DISABLE_DS_PATH)):
+            logging.info('Suspending to %s via powerd', state)
             self.set_suspend_to_idle(state == 'S0ix')
             self.suspend()
         else:
