@@ -70,7 +70,7 @@ class firmware_GSCDSUpdate(Cr50Test):
 
         # Press the power button to turn on the DUT.
         logging.info('Turning on the device')
-        self.servo.power_short_press()
+        self.servo.power_key(self.faft_config.hold_pwr_button_poweron)
 
         # Wait for dut to pickup update
         time.sleep(self.faft_config.delay_reboot_to_ping)
